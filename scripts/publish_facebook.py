@@ -11,8 +11,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from broch_online_check import DEFAULT_MATCH_URL, check_broch_match
 from fetch_bbc_lineup import fetch_fraserburgh_bbc_lineup
-from fetch_bbc_url import find_fraserburgh_bbc_url
 from generate_lineup import generate_lineup_graphic
+
+try:
+    from fetch_bbc_url import find_fraserburgh_bbc_url
+except ModuleNotFoundError:
+    find_fraserburgh_bbc_url = None
+
+INVALID_PLAYER_NAMES = {
+    "w", "d", "l",
+    "brora rangers", "inverurie loco works", "banks o' dee", "banks o dee",
+    "formartine united", "fraserburgh", "the broch", "rothes", "keith",
+    "huntly", "buckie thistle", "nairn county", "strathspey thistle",
+    "clachnacuddin", "wick academy", "lossiemouth", "turriff united",
+    "deveronvale", "brechin city",
+}
 
 
 def _strip_accents(text: str) -> str:
@@ -94,6 +107,19 @@ def parse_lineup_text(text: str, squad_lookup: dict[str, str]) -> dict:
     return {"starters": starters, "subs": subs}
 
 
+def _is_valid_lineup(starters: list[dict], subs: list[dict]) -> bool:
+    if len(starters) != 11:
+        return False
+    for p in starters + subs:
+        num = p.get("number")
+        name = _normalize_key(str(p.get("name", "")))
+        if not isinstance(num, int) or not (1 <= num <= 99):
+            return False
+        if not name or name in INVALID_PLAYER_NAMES:
+            return False
+    return True
+
+
 def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: str) -> dict:
     url = "https://graph.facebook.com/v27.0/" + page_id + "/photos"
     with open(image_path, "rb") as img_file:
@@ -109,12 +135,34 @@ def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: st
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--broch-url", default=DEFAULT_MATCH_URL, help="thebroch.online match URL to verify today's First Team game")
-    parser.add_argument("--bbc-url", default="", help="Optional explicit BBC Sport URL")
-    parser.add_argument("--auto-fetch", action="store_true", help="Auto-discover BBC Sport URL after verifying today's Broch match")
-    parser.add_argument("--lineup-text", default="", help="Manual lineup override (bypasses auto check if provided)")
-    parser.add_argument("--caption", default="Your Broch line up for today's match")
-    parser.add_argument("--output", default="broch_lineup.jpg")
+    parser.add_argument(
+        "--broch-url",
+        default=DEFAULT_MATCH_URL,
+        help="thebroch.online match page URL for today's First Team check",
+    )
+    parser.add_argument(
+        "--bbc-url",
+        default="",
+        help="Optional explicit BBC Sport match URL",
+    )
+    parser.add_argument(
+        "--auto-fetch",
+        action="store_true",
+        help="Auto-discover BBC Sport URL after verifying today's Broch match",
+    )
+    parser.add_argument(
+        "--lineup-text",
+        default="",
+        help="Optional manual lineup override (11 starters, then SUBS followed by subs)",
+    )
+    parser.add_argument(
+        "--caption",
+        default="Your Broch line up for today's match",
+    )
+    parser.add_argument(
+        "--output",
+        default="broch_lineup.jpg",
+    )
     args = parser.parse_args()
 
     squad_lookup = _load_squad_lookup()
@@ -130,19 +178,26 @@ def main():
 
         bbc_url = args.bbc_url.strip()
         if not bbc_url and args.auto_fetch:
+            if find_fraserburgh_bbc_url is None:
+                raise RuntimeError(
+                    "scripts/fetch_bbc_url.py not found; provide --bbc-url or --lineup-text."
+                )
             bbc_url = find_fraserburgh_bbc_url() or ""
         if not bbc_url:
-            raise RuntimeError("No BBC URL available. Supply --bbc-url, enable --auto-fetch, or pass --lineup-text.")
+            raise RuntimeError(
+                "No BBC URL available. Supply --bbc-url, enable --auto-fetch, or pass --lineup-text."
+            )
 
         lineup = fetch_fraserburgh_bbc_lineup(bbc_url)
 
     print("Using lineup:", json.dumps(lineup, indent=2))
-    starters = lineup.get("starters", [])
-    subs = lineup.get("subs", [])
+    starters = lineup.get("starters", []) if isinstance(lineup, dict) else []
+    subs = lineup.get("subs", []) if isinstance(lineup, dict) else []
 
-    if len(starters) < 11:
+    if not _is_valid_lineup(starters, subs):
         raise RuntimeError(
-            f"Expected 11 starters, got {len(starters)}. Lineup may not be published or parsed yet."
+            f"Invalid lineup data (starters={len(starters)}). Likely not a valid match lineup yet "
+            f"or matched a fixtures/form table. Pass --lineup-text or an explicit BBC match URL."
         )
 
     image_path = generate_lineup_graphic(
