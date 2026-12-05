@@ -37,7 +37,6 @@ def normalize_lookup_key(name: str) -> str:
 
 
 def _clean_bbc_player_name(raw_line: str) -> str:
-    # Remove minute markers like 59', 71', (c), and any trailing/standalone position labels
     text = re.sub(r"\b\d{1,3}['’]\b", "", raw_line)
     text = re.sub(r"\(c\)", "", text, flags=re.IGNORECASE)
     text = re.sub(r"[^A-Za-zÀ-ÿ.\s'-]", " ", text)
@@ -59,6 +58,7 @@ def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
     if not key:
         return ""
 
+    # 1. Exact normalized key match (e.g. "w. sim" or "w sim")
     if key in squad_lookup:
         return strip_accents(squad_lookup[key])
 
@@ -68,26 +68,36 @@ def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
             return strip_accents(full_name)
 
     parts = no_dots.split()
-    if parts:
-        surname = parts[-1]
-        surname_matches = [
-            full_name for k, full_name in squad_lookup.items()
-            if k.replace(".", "").split()[-1] == surname
-        ]
-        if len(surname_matches) == 1:
-            return strip_accents(surname_matches[0])
+    if not parts:
+        return strip_accents(cleaned)
 
-        # If first initial is present (e.g. "r vitols"), match initial + surname
-        if len(parts) >= 2 and len(parts[0]) == 1:
-            initial = parts[0]
-            initial_matches = [
-                full_name for _, full_name in squad_lookup.items()
-                if len(full_name.split()) >= 2
-                and strip_accents(full_name.split()[0]).lower().startswith(initial)
-                and strip_accents(full_name.split()[-1]).lower() == surname
-            ]
-            if len(initial_matches) == 1:
-                return strip_accents(initial_matches[0])
+    surname = parts[-1]
+
+    # 2. First initial + surname match (e.g. "w sim" -> matches "Will Sim" in squad values or keys)
+    if len(parts) >= 2 and len(parts[0]) == 1:
+        initial = parts[0]
+        initial_matches = []
+        for _, full_name in squad_lookup.items():
+            clean_full = strip_accents(full_name).strip()
+            name_words = clean_full.split()
+            if len(name_words) >= 2:
+                first_ok = name_words[0].lower().startswith(initial)
+                last_ok = normalize_lookup_key(name_words[-1]) == surname
+                if first_ok and last_ok and clean_full not in initial_matches:
+                    initial_matches.append(clean_full)
+        if len(initial_matches) == 1:
+            return initial_matches[0]
+
+    # 3. Unique surname match across squad values
+    surname_matches = []
+    for _, full_name in squad_lookup.items():
+        clean_full = strip_accents(full_name).strip()
+        name_words = clean_full.split()
+        if name_words and normalize_lookup_key(name_words[-1]) == surname:
+            if clean_full not in surname_matches:
+                surname_matches.append(clean_full)
+    if len(surname_matches) == 1:
+        return surname_matches[0]
 
     return strip_accents(cleaned)
 
