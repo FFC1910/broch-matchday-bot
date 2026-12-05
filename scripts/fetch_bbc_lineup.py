@@ -21,6 +21,29 @@ POSITION_WORDS = {
     "subs",
 }
 
+NUMBER_FALLBACK = {
+    1: "Rodrigo Vitols",
+    2: "Will Sim",
+    3: "Bryan Hay",
+    4: "Jamie MacLellan",
+    5: "Kieran Simpson",
+    6: "Paul Young",
+    7: "Callan Gray",
+    8: "William West",
+    9: "Ryan Sargent",
+    10: "Liam Strachan",
+    11: "Scott Barbour",
+    14: "Logan Watt",
+    16: "Greg Buchan",
+    17: "Sean Butcher",
+    18: "Flynn McKay",
+    22: "Fraser Mackie",
+    23: "Edward Flinn",
+    24: "Lewis Duncan",
+    27: "Angus Robbie",
+    28: "Matthew Mahoney",
+}
+
 
 def strip_accents(text: str) -> str:
     return "".join(
@@ -51,14 +74,14 @@ def _clean_bbc_player_name(raw_line: str) -> str:
     return " ".join(tokens).strip()
 
 
-def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
+def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str], shirt_number: int | None = None) -> str:
     cleaned = _clean_bbc_player_name(bbc_name)
     key = normalize_lookup_key(cleaned)
 
     if not key:
-        return ""
+        return NUMBER_FALLBACK.get(shirt_number, "") if shirt_number else ""
 
-    # 1. Exact normalized key match (e.g. "w. sim" or "w sim")
+    # 1. Exact normalized key match
     if key in squad_lookup:
         return strip_accents(squad_lookup[key])
 
@@ -69,11 +92,11 @@ def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
 
     parts = no_dots.split()
     if not parts:
-        return strip_accents(cleaned)
+        return NUMBER_FALLBACK.get(shirt_number, strip_accents(cleaned))
 
     surname = parts[-1]
 
-    # 2. First initial + surname match (e.g. "w sim" -> matches "Will Sim" in squad values or keys)
+    # 2. First initial + surname match
     if len(parts) >= 2 and len(parts[0]) == 1:
         initial = parts[0]
         initial_matches = []
@@ -99,7 +122,17 @@ def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
     if len(surname_matches) == 1:
         return surname_matches[0]
 
-    return strip_accents(cleaned)
+    # 4. Shirt-number fallback if name is still a single word or matches surname in NUMBER_FALLBACK
+    resolved = strip_accents(cleaned)
+    if shirt_number in NUMBER_FALLBACK:
+        fallback_full = NUMBER_FALLBACK[shirt_number]
+        fallback_words = fallback_full.split()
+        if len(resolved.split()) == 1 or (
+            fallback_words and normalize_lookup_key(fallback_words[-1]) == surname
+        ):
+            return fallback_full
+
+    return resolved
 
 
 def order_lineup(starters: list[dict], subs: list[dict], gk_names: set[str] | None = None) -> dict:
@@ -178,7 +211,10 @@ def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[li
                 and num not in seen_numbers
             ):
                 seen_numbers.add(num)
-                entry = {"number": num, "name": resolve_full_name(cleaned_name, squad_lookup)}
+                entry = {
+                    "number": num,
+                    "name": resolve_full_name(cleaned_name, squad_lookup, shirt_number=num),
+                }
                 if not in_subs_section and len(starters) < 11:
                     starters.append(entry)
                 else:
