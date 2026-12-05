@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,8 @@ try:
     from fetch_bbc_url import find_fraserburgh_bbc_url
 except ModuleNotFoundError:
     find_fraserburgh_bbc_url = None
+
+STATE_FILE = Path("data/posted_lineups.json")
 
 INVALID_PLAYER_NAMES = {
     "w", "d", "l",
@@ -120,6 +123,40 @@ def _is_valid_lineup(starters: list[dict], subs: list[dict]) -> bool:
     return True
 
 
+def _make_match_key(check_result: dict | None, broch_url: str, bbc_url: str) -> str:
+    if check_result and check_result.get("kickoff_uk"):
+        return f"{check_result['kickoff_uk']}|{broch_url}|{bbc_url}"
+    return f"{broch_url}|{bbc_url}"
+
+
+def _make_lineup_fingerprint(match_key: str, starters: list[dict], subs: list[dict]) -> str:
+    # Match-level key prevents posting twice for the same match even if a name string varies slightly
+    return hashlib.sha256(match_key.encode("utf-8")).hexdigest()
+
+
+def _already_posted(fingerprint: str, state_file: Path = STATE_FILE) -> bool:
+    if not state_file.exists():
+        return False
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+    return fingerprint in set(data.get("posted", []))
+
+
+def _record_posted(fingerprint: str, meta: dict, state_file: Path = STATE_FILE) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    if state_file.exists():
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    else:
+        data = {"posted": [], "entries": []}
+
+    posted = list(dict.fromkeys(data.get("posted", []) + [fingerprint]))
+    entries = data.get("entries", [])
+    entries.append({"fingerprint": fingerprint, **meta})
+    state_file.write_text(
+        json.dumps({"posted": posted, "entries": entries}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: str) -> dict:
     url = "https://graph.facebook.com/v27.0/" + page_id + "/photos"
     with open(image_path, "rb") as img_file:
@@ -138,7 +175,7 @@ def main():
     parser.add_argument(
         "--broch-url",
         default=DEFAULT_MATCH_URL,
-        help="thebroch.online match page URL for today's First Team check",
+        help="thebroch.online match page URL for today's 1st team check",
     )
     parser.add_argument(
         "--bbc-url",
@@ -163,42 +200,78 @@ def main():
         "--output",
         default="broch_lineup.jpg",
     )
+    parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Scheduled cron mode: exit 0 cleanly when outside the 75m window, lineup unpublished, or already posted",
+    )
+    parser.add_argument(
+        "--minutes-before",
+        type=int,
+        default=75,
+        help="Minutes before kickoff when the lineup window opens (default: 75)",
+    )
     args = parser.parse_args()
 
     squad_lookup = _load_squad_lookup()
     dry_run = os.getenv("DRY_RUN", "true").lower() == "true"
+    check: dict | None = None
+    bbc_url = args.bbc_url.strip()
 
     if args.lineup_text.strip():
         lineup = parse_lineup_text(args.lineup_text, squad_lookup)
     else:
-        check = check_broch_match(args.broch_url)
+        check = check_broch_match(
+            args.broch_url,
+            enforce_window=args.scheduled,
+            minutes_before=args.minutes_before,
+        )
         print("Broch match check:", json.dumps(check))
         if not check["ok"]:
-            raise RuntimeError(f"Auto-fetch blocked: {check['reason']}")
+            msg = f"Auto-fetch skipped/blocked: {check['reason']}"
+            if args.scheduled:
+                print(msg)
+                return
+            raise RuntimeError(msg)
 
-        bbc_url = args.bbc_url.strip()
         if not bbc_url and args.auto_fetch:
             if find_fraserburgh_bbc_url is None:
                 raise RuntimeError(
-                    "scripts/fetch_bbc_url.py not found; provide --bbc-url or --lineup-text."
+                    "scripts/fetch_bbc_url.py not found; supply --bbc-url or --lineup-text."
                 )
             bbc_url = find_fraserburgh_bbc_url() or ""
+
         if not bbc_url:
+            msg = "No BBC URL found yet for today's match."
+            if args.scheduled:
+                print(msg)
+                return
             raise RuntimeError(
-                "No BBC URL available. Supply --bbc-url, enable --auto-fetch, or pass --lineup-text."
+                f"{msg} Supply --bbc-url, enable --auto-fetch, or pass --lineup-text."
             )
 
         lineup = fetch_fraserburgh_bbc_lineup(bbc_url)
 
-    print("Using lineup:", json.dumps(lineup, indent=2))
+    print("Parsed lineup:", json.dumps(lineup, indent=2))
     starters = lineup.get("starters", []) if isinstance(lineup, dict) else []
     subs = lineup.get("subs", []) if isinstance(lineup, dict) else []
 
     if not _is_valid_lineup(starters, subs):
-        raise RuntimeError(
-            f"Invalid lineup data (starters={len(starters)}). Likely not a valid match lineup yet "
-            f"or matched a fixtures/form table. Pass --lineup-text or an explicit BBC match URL."
+        msg = (
+            f"Lineup not valid/ready yet (starters={len(starters)}, subs={len(subs)}). "
+            "Likely not published yet or matched a fixtures/form table."
         )
+        if args.scheduled:
+            print(msg)
+            return
+        raise RuntimeError(f"{msg} Pass --lineup-text or an explicit BBC match URL.")
+
+    match_key = _make_match_key(check, args.broch_url, bbc_url)
+    fingerprint = _make_lineup_fingerprint(match_key, starters, subs)
+
+    if not dry_run and _already_posted(fingerprint):
+        print(f"Already posted for match key '{match_key}' ({fingerprint[:12]}). Skipping duplicate post.")
+        return
 
     image_path = generate_lineup_graphic(
         starters=starters,
@@ -214,6 +287,14 @@ def main():
     token = os.environ["FACEBOOK_PAGE_TOKEN"]
     result = publish_photo_to_page(page_id, token, image_path, args.caption)
     print("Published to Facebook:", json.dumps(result))
+
+    _record_posted(
+        fingerprint,
+        {
+            "match_key": match_key,
+            "fb_post_id": result.get("id") or result.get("post_id"),
+        },
+    )
 
 
 if __name__ == "__main__":
