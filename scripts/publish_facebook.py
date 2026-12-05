@@ -35,14 +35,17 @@ def main():
     lineup = fetch_fraserburgh_bbc_lineup(args.bbc_url)
 
     print("Fetched lineup:", json.dumps(lineup, indent=2))
-    if len(lineup["starters"]) < 11:
+    starters = lineup.get("starters", []) if isinstance(lineup, dict) else []
+    subs = lineup.get("subs", []) if isinstance(lineup, dict) else []
+
+    if len(starters) < 11:
         raise RuntimeError(
-            "Expected 11 starters, got " + str(len(lineup["starters"])) + ". Lineup may not be published yet."
+            "Expected 11 starters, got " + str(len(starters)) + ". Lineup may not be published or parsed yet."
         )
 
     image_path = generate_lineup_graphic(
-        starters=lineup["starters"],
-        subs=lineup["subs"],
+        starters=starters,
+        subs=subs,
         output_path=args.output,
     )
 
