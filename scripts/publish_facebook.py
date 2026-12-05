@@ -1,0 +1,50 @@
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fetch_bbc_lineup import fetch_fraserburgh_bbc_lineup
+from generate_lineup import generate_lineup_graphic
+
+
+def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: str) -> dict:
+    url = f"https://graph.facebook.com/v27.0/{page_id}/photos"
+    with open(image_path, "rb") as img_file:
+        resp = requests.post(
+            url,
+            data={"caption": caption, "access_token": token},
+            files={"source": img_file},
+            timeout=30,
+        )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bbc-url", required=True, help="BBC Sport live/match URL")
+    parser.add_argument("--caption", default="BROCH LINE UP 🖤🤍 #FraserburghFC #BackTheBroch")
+    parser.add_argument("--output", default="broch_lineup.jpg")
+    args = parser.parse_args()
+
+    dry_run = os.getenv("DRY_RUN", "true").lower() == "true"
+    lineup = fetch_fraserburgh_bbc_lineup(args.bbc_url)
+
+    print("Fetched lineup:", json.dumps(lineup, indent=2))
+    if len(lineup["starters"]) < 11:
+        raise RuntimeError(
+            f"Expected 11 starters, got {len(lineup['starters'])}. Lineup may not be published yet."
+        )
+
+    image_path = generate_lineup_graphic(
+        starters=lineup["starters"],
+        subs=lineup["subs"],
+        output_path=args.output,
+    )
+
+    if dry_run:
+        print(f
