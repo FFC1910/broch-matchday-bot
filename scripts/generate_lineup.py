@@ -15,41 +15,55 @@ def draw_outlined_text(draw, xy, text, font, fill=(255, 255, 255), stroke_width=
     )
 
 
-def _clean_player_parts(player: dict) -> tuple[str, str]:
-    raw_num = str(player.get("number", "")).strip()
-    raw_name = str(player.get("name", "")).strip()
+def _extract_raw_number_and_name(player: dict) -> tuple[str, str]:
+    if not isinstance(player, dict):
+        return "", str(player or "").strip()
 
-    # If a stringified dict was passed, pull out number and name cleanly
-    if raw_name.startswith("{") and "name" in raw_name:
-        m_name = re.search(r"['\"]name['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw_name)
-        m_num = re.search(r"['\"]number['\"]\s*:\s*['\"]?(\d+)['\"]?", raw_name)
-        if m_name:
-            raw_name = m_name.group(1).strip()
-        if not raw_num and m_num:
-            raw_num = m_num.group(1).strip()
+    num = str(
+        player.get("number")
+        or player.get("shirt_number")
+        or player.get("shirt")
+        or ""
+    ).strip()
 
-    # Take the first segment before any comma/newline and keep letters, spaces, hyphens, apostrophes
-    first_segment = re.split(r"[,\n]+", raw_name)[0].strip()
-    name = re.sub(r"[^A-Za-zÀ-ÿ\s'-]", "", first_segment)
-    name = re.sub(r"\s+", " ", name).strip()
+    name = ""
+    for key in ("name", "player_name", "full_name", "player", "display_name"):
+        val = player.get(key)
+        if isinstance(val, str) and val.strip():
+            name = val.strip()
+            break
 
-    # Strip any leading duplicate shirt number like "1. " or "1 "
-    num_match = re.match(r"^(\d{1,2})\s*[.)-]?\s+(.*)$", name)
-    if num_match:
-        if not raw_num:
-            raw_num = num_match.group(1)
-        name = num_match.group(2).strip()
-
-    return raw_num, name
+    return num, name
 
 
 def format_player(player: dict) -> str:
-    num, name = _clean_player_parts(player)
+    raw_num, raw_name = _extract_raw_number_and_name(player)
+
+    if raw_name.startswith("{") and "name" in raw_name:
+        m = re.search(r"['\"]name['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw_name)
+        if m:
+            raw_name = m.group(1).strip()
+
+    cleaned = re.sub(r"\s+", " ", raw_name).strip()
+    num_match = re.match(r"^(\d{1,2})\s*[.)-]?\s+(.*)$", cleaned)
+    if num_match:
+        if not raw_num:
+            raw_num = num_match.group(1)
+        cleaned = num_match.group(2).strip()
+
+    cleaned = re.sub(r"[^A-Za-zÀ-ÿ.\s'-]", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
     formatted_name = " ".join(
         "Mc" + part[2:].upper() if part.lower().startswith("mc") and len(part) > 2 else part.upper()
-        for part in name.split()
+        for part in cleaned.split()
     )
-    return f"{num}. {formatted_name}" if num else formatted_name
+
+    if raw_num and formatted_name:
+        return f"{raw_num}. {formatted_name}"
+    if formatted_name:
+        return formatted_name
+    return f"{raw_num}." if raw_num else ""
 
 
 def _fit_font(
@@ -84,12 +98,12 @@ def generate_lineup_graphic(
     draw = ImageDraw.Draw(img)
 
     xi_font_size = 42
-    subs_font_size = 36
+    subs_font_size = 32
     right_margin = width - 40
 
     xi_x = 45
     xi_start_y = 485
-    xi_row_gap = 64
+    xi_row_gap = 62
 
     for idx, player in enumerate(starters[:11]):
         y = xi_start_y + (idx * xi_row_gap)
@@ -106,7 +120,7 @@ def generate_lineup_graphic(
 
     subs_x = 585
     subs_start_y = xi_start_y + xi_row_gap
-    subs_row_gap = 62
+    subs_row_gap = 48
 
     subs_header_font = ImageFont.truetype(font_path, size=subs_font_size)
     draw_outlined_text(
@@ -118,10 +132,10 @@ def generate_lineup_graphic(
         anchor="la",
     )
 
-    for idx, player in enumerate(subs):
+    for idx, player in enumerate(subs[:9]):
         y = subs_start_y + ((idx + 1) * subs_row_gap)
         label = format_player(player)
-        font = _fit_font(draw, label, font_path, subs_font_size, 24, right_margin, subs_x)
+        font = _fit_font(draw, label, font_path, subs_font_size, 22, right_margin, subs_x)
         draw_outlined_text(
             draw,
             (subs_x, y),
