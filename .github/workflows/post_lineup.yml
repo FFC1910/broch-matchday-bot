@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       broch_url:
-        description: "thebroch.online match page URL for today's First Team check"
+        description: "thebroch.online match page URL for today's 1st team check"
         required: false
         default: "https://www.thebroch.online/match/1009"
         type: string
@@ -32,6 +32,13 @@ on:
         default: true
         type: boolean
 
+  schedule:
+    # Every 10 minutes between 11:00 and 21:30 UTC on Tue/Wed/Sat (covers 75m pre-kickoff windows)
+    - cron: "*/10 11-21 * * 2,3,6"
+
+permissions:
+  contents: write
+
 jobs:
   lineup:
     runs-on: ubuntu-latest
@@ -52,20 +59,25 @@ jobs:
 
       - name: Run lineup script
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+          IS_SCHEDULED: ${{ github.event_name == 'schedule' }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
-          BROCH_URL: ${{ inputs.broch_url }}
-          BBC_URL: ${{ inputs.bbc_url }}
-          AUTO_FETCH: ${{ inputs.auto_fetch }}
-          LINEUP_TEXT: ${{ inputs.lineup_text }}
-          CAPTION: ${{ inputs.caption }}
+          BROCH_URL: ${{ inputs.broch_url || 'https://www.thebroch.online/match/1009' }}
+          BBC_URL: ${{ inputs.bbc_url || '' }}
+          AUTO_FETCH: ${{ github.event_name == 'schedule' && 'true' || inputs.auto_fetch }}
+          LINEUP_TEXT: ${{ inputs.lineup_text || '' }}
+          CAPTION: ${{ inputs.caption || "Your Broch line up for today's match" }}
         run: |
           ARGS=(
             --broch-url "$BROCH_URL"
             --caption "$CAPTION"
             --output broch_lineup.jpg
+            --minutes-before 75
           )
+          if [ "$IS_SCHEDULED" = "true" ]; then
+            ARGS+=(--scheduled)
+          fi
           if [ -n "$BBC_URL" ]; then
             ARGS+=(--bbc-url "$BBC_URL")
           fi
@@ -76,6 +88,19 @@ jobs:
             ARGS+=(--lineup-text "$LINEUP_TEXT")
           fi
           python scripts/publish_facebook.py "${ARGS[@]}"
+
+      - name: Commit posted lineup state if updated
+        if: github.event_name == 'schedule'
+        run: |
+          if git diff --quiet data/posted_lineups.json 2>/dev/null; then
+            echo "No new lineup post recorded."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/posted_lineups.json
+            git commit -m "Record posted Broch match lineup"
+            git push
+          fi
 
       - name: Upload lineup preview artifact
         if: always()
