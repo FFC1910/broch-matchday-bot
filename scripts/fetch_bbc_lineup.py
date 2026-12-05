@@ -60,22 +60,32 @@ def order_lineup(starters: list[dict], subs: list[dict], gk_names: set[str] | No
 def fetch_rendered_html(url: str) -> str:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
 
-        # Dismiss BBC cookie banner if present
         for btn_text in ["Yes, I agree", "Accept additional cookies", "Reject additional cookies"]:
             btn = page.get_by_role("button", name=btn_text)
             if btn.count() > 0:
-                btn.first.click()
+                try:
+                    btn.first.click(timeout=3000)
+                except Exception:
+                    pass
                 break
 
-        # Click the "Line-ups" tab if visible
         lineups_tab = page.get_by_text("Line-ups", exact=True)
         if lineups_tab.count() > 0:
-            lineups_tab.first.click()
+            try:
+                lineups_tab.first.scroll_into_view_if_needed(timeout=5000)
+                lineups_tab.first.click(timeout=5000)
+            except Exception:
+                pass
 
-        page.wait_for_selector("text=Manager:", timeout=20000)
+        # Wait for the Line-ups section ("Formation:" or "Fraserburgh") to render
+        try:
+            page.locator("text=Formation:").last.wait_for(state="attached", timeout=20000)
+        except Exception:
+            page.wait_for_timeout(3000)
+
         page.wait_for_timeout(1500)
         html = page.content()
         browser.close()
@@ -98,11 +108,9 @@ def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[li
             i += 1
             continue
 
-        # Stop if we hit the opposing team's block after collecting starters
         if len(starters) >= 11 and (line.startswith("Manager:") or line.startswith("Formation:")):
             break
 
-        # Case 1: Shirt number on one line, player name on the next line ("1", "R. Vitols")
         if line.isdigit() and 1 <= int(line) <= 99 and (i + 1) < len(lines):
             num = int(line)
             next_line = lines[i + 1]
@@ -116,7 +124,6 @@ def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[li
                 i += 2
                 continue
 
-        # Case 2: Shirt number and player name on the same line ("1 R. Vitols")
         m = re.match(r"^(\d{1,2})\s+([A-Za-zÀ-ÿ].+)$", line)
         if m:
             num = int(m.group(1))
@@ -145,14 +152,12 @@ def fetch_fraserburgh_bbc_lineup(url: str, squad_file: str = "assets/squad.json"
     soup = BeautifulSoup(html, "html.parser")
     all_lines = [line.strip() for line in soup.get_text("\n", strip=True).splitlines() if line.strip()]
 
-    # Find every occurrence of "Fraserburgh" followed shortly by "Manager:"
     candidate_indices = [
         idx for idx, line in enumerate(all_lines)
-        if line == "Fraserburgh" and any("Manager:" in x for x in all_lines[idx : idx + 6])
+        if line == "Fraserburgh" and any("Manager:" in x or "Formation:" in x for x in all_lines[idx : idx + 6])
     ]
 
     if not candidate_indices:
-        # Fallback: find any "Fraserburgh" occurrence in the second half of the page
         candidate_indices = [idx for idx, line in enumerate(all_lines) if line == "Fraserburgh"]
 
     for start_idx in candidate_indices:
@@ -161,7 +166,6 @@ def fetch_fraserburgh_bbc_lineup(url: str, squad_file: str = "assets/squad.json"
         if len(starters) >= 11:
             return order_lineup(starters, subs)
 
-    # Debug output if parsing still fails
     print("DEBUG: Total lines extracted:", len(all_lines))
     for idx, line in enumerate(all_lines):
         if "fraserburgh" in line.lower() or "vitols" in line.lower() or "cowie" in line.lower():
