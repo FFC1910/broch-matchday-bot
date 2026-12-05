@@ -59,16 +59,26 @@ jobs:
 
       - name: Run lineup script
         env:
-          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
-          IS_SCHEDULED: ${{ github.event_name == 'schedule' }}
-          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
-          FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
-          BROCH_URL: ${{ inputs.broch_url || 'https://www.thebroch.online/match/1009' }}
-          BBC_URL: ${{ inputs.bbc_url || '' }}
-          AUTO_FETCH: ${{ github.event_name == 'schedule' && 'true' || inputs.auto_fetch }}
-          LINEUP_TEXT: ${{ inputs.lineup_text || '' }}
-          CAPTION: ${{ inputs.caption || "Your Broch line up for today's match" }}
+          DRY_RUN: "${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}"
+          IS_SCHEDULED: "${{ github.event_name == 'schedule' }}"
+          FACEBOOK_PAGE_ID: "${{ secrets.FACEBOOK_PAGE_ID }}"
+          FACEBOOK_PAGE_TOKEN: "${{ secrets.FACEBOOK_PAGE_TOKEN }}"
+          BROCH_URL: "${{ inputs.broch_url }}"
+          BBC_URL: "${{ inputs.bbc_url }}"
+          AUTO_FETCH: "${{ inputs.auto_fetch }}"
+          LINEUP_TEXT: "${{ inputs.lineup_text }}"
+          CAPTION: "${{ inputs.caption }}"
         run: |
+          if [ "$IS_SCHEDULED" = "true" ]; then
+            AUTO_FETCH="true"
+          fi
+          if [ -z "$BROCH_URL" ]; then
+            BROCH_URL="https://www.thebroch.online/match/1009"
+          fi
+          if [ -z "$CAPTION" ]; then
+            CAPTION="Your Broch line up for today's match"
+          fi
+
           ARGS=(
             --broch-url "$BROCH_URL"
             --caption "$CAPTION"
