@@ -117,7 +117,7 @@ def is_in_lineup_window(
     return True, f"Within lineup window ({start.strftime('%H:%M')}–{end.strftime('%H:%M')} UK)."
 
 
-def _fetch_html(url: str, timeout: int = 20) -> str:
+def _fetch_rendered_page(url: str, timeout: int = 20) -> tuple[str, str, list[dict]]:
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -132,23 +132,63 @@ def _fetch_html(url: str, timeout: int = 20) -> str:
     except requests.RequestException:
         html = ""
 
-    # If static HTML lacks "kick off" details, render via headless Chromium
-    if "kick off" not in html.lower():
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                page = browser.new_page(user_agent=headers["User-Agent"])
-                page.goto(url, wait_until="networkidle", timeout=timeout * 1000)
-                page.wait_for_timeout(1500)
-                html = page.content()
-                browser.close()
-        except Exception:
-            pass
+    rendered_chunks: list[str] = []
+    links: list[dict] = []
 
-    return html
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(user_agent=headers["User-Agent"])
+            page.goto(url, wait_until="networkidle", timeout=timeout * 1000)
+            page.wait_for_timeout(2000)
+            html = page.content()
+
+            for frame in page.frames:
+                try:
+                    frame_text = (
+                        frame.evaluate("() => document.body ? document.body.innerText : ''")
+                        or ""
+                    )
+                    if frame_text.strip():
+                        rendered_chunks.append(frame_text)
+
+                    frame_links = (
+                        frame.evaluate(
+                            """() => Array.from(document.querySelectorAll('a[href]')).map(a => ({
+                                href: a.href,
+                                text: (a.innerText || a.textContent || '').trim(),
+                                context: (a.closest('tr, li, article, div, section')?.innerText || '')
+                                    .trim()
+                                    .slice(0, 200)
+                            }))"""
+                        )
+                        or []
+                    )
+                    links.extend(frame_links)
+                except Exception:
+                    continue
+
+            browser.close()
+    except Exception:
+        pass
+
+    return html, "\n".join(rendered_chunks), links
 
 
-def _find_todays_match_subpage(base_url: str, html: str, tokens: set[str]) -> str | None:
+def _find_todays_match_subpage(
+    base_url: str, html: str, links: list[dict], tokens: set[str]
+) -> str | None:
+    for item in links:
+        href = urljoin(base_url, item.get("href") or "")
+        if not href or href.rstrip("/") == base_url.rstrip("/"):
+            continue
+        blob = f"{item.get('text', '')} {item.get('context', '')}".lower()
+        blob = " ".join(blob.split())
+        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
+            if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
+                if "/match/" in href or "fraserburgh" in blob:
+                    return href
+
     soup = BeautifulSoup(html, "html.parser")
     for a in soup.find_all("a", href=True):
         href = urljoin(base_url, a["href"])
@@ -160,6 +200,7 @@ def _find_todays_match_subpage(base_url: str, html: str, tokens: set[str]) -> st
         if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", parent_text) for tok in tokens):
             if not any(re.search(rf"\b{re.escape(w)}\b", parent_text) for w in NON_FIRST_TEAM_WORDS):
                 return href
+
     return None
 
 
@@ -173,24 +214,27 @@ def check_broch_match(
     current_uk = now_uk.astimezone(UK_TZ) if now_uk else datetime.now(UK_TZ)
     tokens = _date_tokens(current_uk)
     checked_url = url
-    html = _fetch_html(checked_url, timeout=timeout)
+    html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
 
     soup = BeautifulSoup(html, "html.parser")
-    body_check_lower = " ".join(soup.get_text(" ", strip=True).split()).lower()
-    if not any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", body_check_lower) for tok in tokens):
-        sub_url = _find_todays_match_subpage(checked_url, html, tokens)
+    soup_text = " ".join(soup.get_text(" ", strip=True).split())
+    combined_probe = f"{soup_text} {rendered_text}".lower()
+
+    if not any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_probe) for tok in tokens):
+        sub_url = _find_todays_match_subpage(checked_url, html, links, tokens)
         if sub_url:
             checked_url = sub_url
-            html = _fetch_html(checked_url, timeout=timeout)
+            html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
             soup = BeautifulSoup(html, "html.parser")
+            soup_text = " ".join(soup.get_text(" ", strip=True).split())
 
     title = " ".join((soup.title.get_text(" ", strip=True) if soup.title else "").split())
     headings = " ".join(
         " ".join(h.get_text(" ", strip=True).split())
         for h in soup.find_all(["h1", "h2", "h3"])
     )
-    body_text = " ".join(soup.get_text(" ", strip=True).split())
-    combined = f"{title} {headings} {body_text}"
+    clean_rendered = " ".join(rendered_text.split())
+    combined = f"{title} {headings} {soup_text} {clean_rendered}"
     combined_lower = combined.lower()
 
     has_fraserburgh = bool(re.search(r"\b(fraserburgh|the broch)\b", combined_lower))
@@ -221,9 +265,14 @@ def check_broch_match(
         reason = f"Page does not mention Fraserburgh / The Broch ({title!r})."
     elif not is_today:
         ok = False
+        sample_links = [
+            {"href": item.get("href"), "text": item.get("text")}
+            for item in links[:8]
+            if item.get("href")
+        ]
         reason = (
             f"No match date token for {current_uk.strftime('%Y-%m-%d')} found on {checked_url} "
-            f"({title!r})."
+            f"({title!r}). Rendered snippet: {clean_rendered[:300]!r} | Sample links: {sample_links}"
         )
     elif not is_first_team:
         ok = False
