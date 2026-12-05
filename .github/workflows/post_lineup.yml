@@ -3,8 +3,8 @@ name: Post Broch Lineup
 on:
   workflow_dispatch:
     inputs:
-      lineup_text:
-        description: "11 starters, then SUBS followed by substitutes (separate entries with newlines, ;, or |)"
+      bbc_url:
+        description: "BBC Sport live/match URL"
         required: true
         type: string
       caption:
@@ -33,16 +33,19 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Install Playwright Chromium
+        run: playwright install chromium --with-deps
+
       - name: Run lineup script
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
-          LINEUP_TEXT: ${{ inputs.lineup_text }}
+          BBC_URL: ${{ inputs.bbc_url }}
           CAPTION: ${{ inputs.caption }}
         run: |
           python scripts/publish_facebook.py \
-            --lineup-text "$LINEUP_TEXT" \
+            --bbc-url "$BBC_URL" \
             --caption "$CAPTION" \
             --output broch_lineup.jpg
 
