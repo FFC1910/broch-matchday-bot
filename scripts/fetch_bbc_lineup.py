@@ -3,15 +3,7 @@ import re
 import unicodedata
 from pathlib import Path
 from bs4 import BeautifulSoup
-import requests
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    )
-}
+from playwright.sync_api import sync_playwright
 
 
 def strip_accents(text: str) -> str:
@@ -65,14 +57,31 @@ def order_lineup(starters: list[dict], subs: list[dict], gk_names: set[str] | No
     return {"starters": sorted_starters, "subs": sub_gks + sub_outfield}
 
 
+def fetch_rendered_html(url: str) -> str:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url, wait_until="networkidle", timeout=45000)
+
+        # Click the "Line-ups" tab if it isn't already expanded
+        lineups_tab = page.get_by_text("Line-ups", exact=True)
+        if lineups_tab.count() > 0:
+            lineups_tab.first.click()
+
+        # Wait up to 15s for the lineup card ("Manager:") to render
+        page.wait_for_selector("text=Manager:", timeout=15000)
+        html = page.content()
+        browser.close()
+        return html
+
+
 def fetch_fraserburgh_bbc_lineup(url: str, squad_file: str = "assets/squad.json") -> dict:
     squad_path = Path(squad_file)
     raw_squad = json.loads(squad_path.read_text(encoding="utf-8")) if squad_path.exists() else {}
     squad_lookup = {normalize_lookup_key(k): v for k, v in raw_squad.items()}
 
-    resp = requests.get(url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
+    html = fetch_rendered_html(url)
+    soup = BeautifulSoup(html, "html.parser")
 
     team_container = None
     for heading in soup.find_all(["h2", "h3", "h4", "span", "div"]):
