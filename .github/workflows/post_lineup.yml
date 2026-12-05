@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       broch_url:
-        description: "thebroch.online match page URL for today's 1st team check"
+        description: "thebroch.online fixtures/match page URL for today's 1st team check"
         required: false
-        default: "https://www.thebroch.online/match/1009"
+        default: "https://www.thebroch.online/fixtures/1010"
         type: string
       bbc_url:
         description: "Optional BBC Sport URL (leave blank to auto-fetch)"
@@ -33,8 +33,8 @@ on:
         type: boolean
 
   schedule:
-    # Every 10 minutes between 11:00 and 21:30 UTC on Tue/Wed/Sat (covers 75m pre-kickoff windows)
-    - cron: "*/10 11-21 * * 2,3,6"
+    # Every 5 minutes between 11:00 and 21:55 UTC every day (covers 75m pre-kickoff windows on any matchday)
+    - cron: "*/5 11-21 * * *"
 
 permissions:
   contents: write
@@ -73,7 +73,7 @@ jobs:
             AUTO_FETCH="true"
           fi
           if [ -z "$BROCH_URL" ]; then
-            BROCH_URL="https://www.thebroch.online/match/1009"
+            BROCH_URL="https://www.thebroch.online/fixtures/1010"
           fi
           if [ -z "$CAPTION" ]; then
             CAPTION="Your Broch line up for today's match"
