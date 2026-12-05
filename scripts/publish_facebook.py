@@ -12,7 +12,7 @@ from generate_lineup import generate_lineup_graphic
 
 
 def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: str) -> dict:
-    url = f"https://graph.facebook.com/v27.0/{page_id}/photos"
+    url = "https://graph.facebook.com/v27.0/" + page_id + "/photos"
     with open(image_path, "rb") as img_file:
         resp = requests.post(
             url,
@@ -27,7 +27,7 @@ def publish_photo_to_page(page_id: str, token: str, image_path: str, caption: st
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bbc-url", required=True, help="BBC Sport live/match URL")
-    parser.add_argument("--caption", default="BROCH LINE UP 🖤🤍 #FraserburghFC #BackTheBroch")
+    parser.add_argument("--caption", default="BROCH LINE UP #FraserburghFC #BackTheBroch")
     parser.add_argument("--output", default="broch_lineup.jpg")
     args = parser.parse_args()
 
@@ -37,7 +37,7 @@ def main():
     print("Fetched lineup:", json.dumps(lineup, indent=2))
     if len(lineup["starters"]) < 11:
         raise RuntimeError(
-            f"Expected 11 starters, got {len(lineup['starters'])}. Lineup may not be published yet."
+            "Expected 11 starters, got " + str(len(lineup["starters"])) + ". Lineup may not be published yet."
         )
 
     image_path = generate_lineup_graphic(
@@ -47,4 +47,14 @@ def main():
     )
 
     if dry_run:
-        print(f
+        print("DRY_RUN=true: Generated " + image_path + " without posting to Facebook.")
+        return
+
+    page_id = os.environ["FACEBOOK_PAGE_ID"]
+    token = os.environ["FACEBOOK_PAGE_TOKEN"]
+    result = publish_photo_to_page(page_id, token, image_path, args.caption)
+    print("Published to Facebook:", json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
