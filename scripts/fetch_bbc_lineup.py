@@ -84,3 +84,54 @@ def fetch_fraserburgh_bbc_lineup(url: str, squad_file: str = "assets/squad.json"
                 txt = parent.get_text("\n", strip=True)
                 if "Manager:" in txt and "Formation:" in txt:
                     team_container = parent
+                    break
+                parent = parent.parent
+        if team_container:
+            break
+
+    if not team_container:
+        return {"starters": [], "subs": []}
+
+    raw_lines = [
+        line.strip()
+        for line in team_container.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+
+    starters = []
+    subs = []
+    seen_numbers = set()
+    in_subs_section = False
+
+    i = 0
+    while i < len(raw_lines):
+        line = raw_lines[i]
+
+        if line.lower() in {"substitutes", "subs"}:
+            in_subs_section = True
+            i += 1
+            continue
+
+        if line.startswith("Manager:") and len(starters) >= 11:
+            break
+
+        if line.isdigit() and 1 <= int(line) <= 99 and (i + 1) < len(raw_lines):
+            num = int(line)
+            next_line = raw_lines[i + 1]
+
+            if ("." in next_line or " " in next_line) and num not in seen_numbers:
+                seen_numbers.add(num)
+                player_entry = {
+                    "number": num,
+                    "name": resolve_full_name(next_line, squad_lookup),
+                }
+                if not in_subs_section and len(starters) < 11:
+                    starters.append(player_entry)
+                else:
+                    subs.append(player_entry)
+                i += 2
+                continue
+
+        i += 1
+
+    return order_lineup(starters, subs)
