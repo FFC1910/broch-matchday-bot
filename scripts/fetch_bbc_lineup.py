@@ -80,7 +80,6 @@ def fetch_rendered_html(url: str) -> str:
             except Exception:
                 pass
 
-        # Wait for the Line-ups section ("Formation:" or "Fraserburgh") to render
         try:
             page.locator("text=Formation:").last.wait_for(state="attached", timeout=20000)
         except Exception:
@@ -90,6 +89,14 @@ def fetch_rendered_html(url: str) -> str:
         html = page.content()
         browser.close()
         return html
+
+
+def _clean_bbc_player_name(raw_line: str) -> str:
+    # Remove card/sub minute markers like "59'", "71'", etc. and "(c)"
+    text = re.sub(r"\b\d{1,3}['’]\b", "", raw_line)
+    text = re.sub(r"\(c\)", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" -–—·•")
+    return text
 
 
 def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[list[dict], list[dict]]:
@@ -114,28 +121,21 @@ def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[li
         if line.isdigit() and 1 <= int(line) <= 99 and (i + 1) < len(lines):
             num = int(line)
             next_line = lines[i + 1]
-            if ("." in next_line or " " in next_line) and not next_line.isdigit() and num not in seen_numbers:
+            cleaned_name = _clean_bbc_player_name(next_line)
+            if (
+                cleaned_name
+                and not next_line.isdigit()
+                and not re.match(r"^\d{1,3}['’]$", next_line)
+                and ("." in cleaned_name or " " in cleaned_name or len(cleaned_name) >= 2)
+                and num not in seen_numbers
+            ):
                 seen_numbers.add(num)
-                entry = {"number": num, "name": resolve_full_name(next_line, squad_lookup)}
+                entry = {"number": num, "name": resolve_full_name(cleaned_name, squad_lookup)}
                 if not in_subs_section and len(starters) < 11:
                     starters.append(entry)
                 else:
                     subs.append(entry)
                 i += 2
-                continue
-
-        m = re.match(r"^(\d{1,2})\s+([A-Za-zÀ-ÿ].+)$", line)
-        if m:
-            num = int(m.group(1))
-            raw_name = m.group(2).strip()
-            if ("." in raw_name or " " in raw_name) and num not in seen_numbers:
-                seen_numbers.add(num)
-                entry = {"number": num, "name": resolve_full_name(raw_name, squad_lookup)}
-                if not in_subs_section and len(starters) < 11:
-                    starters.append(entry)
-                else:
-                    subs.append(entry)
-                i += 1
                 continue
 
         i += 1
@@ -161,14 +161,9 @@ def fetch_fraserburgh_bbc_lineup(url: str, squad_file: str = "assets/squad.json"
         candidate_indices = [idx for idx, line in enumerate(all_lines) if line == "Fraserburgh"]
 
     for start_idx in candidate_indices:
-        slice_lines = all_lines[start_idx + 1 : start_idx + 140]
+        slice_lines = all_lines[start_idx + 1 : start_idx + 180]
         starters, subs = parse_team_block(slice_lines, squad_lookup)
         if len(starters) >= 11:
             return order_lineup(starters, subs)
-
-    print("DEBUG: Total lines extracted:", len(all_lines))
-    for idx, line in enumerate(all_lines):
-        if "fraserburgh" in line.lower() or "vitols" in line.lower() or "cowie" in line.lower():
-            print(f"DEBUG [{idx}]:", all_lines[max(0, idx - 2) : idx + 15])
 
     return {"starters": [], "subs": []}
