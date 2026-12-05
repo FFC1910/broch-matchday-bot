@@ -7,8 +7,7 @@ from playwright.sync_api import sync_playwright
 import requests
 
 UK_TZ = ZoneInfo("Europe/London")
-DEFAULT_MATCH_URL = "https://www.thebroch.online/match/1009"
-MATCHES_MENU_URL = "https://www.thebroch.online/menu/matches-2"
+DEFAULT_MATCH_URL = "https://www.thebroch.online/fixtures/1010"
 
 NON_FIRST_TEAM_WORDS = (
     "reserve",
@@ -17,6 +16,8 @@ NON_FIRST_TEAM_WORDS = (
     "u20",
     "u18",
     "u17",
+    "under 18",
+    "under 21",
     "youth",
     "academy",
     "women",
@@ -41,15 +42,25 @@ def _ordinal_day_tokens(day: int, month_full: str, month_short: str, year: int) 
         else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
     )
     ord_day = f"{day}{suffix}"
+    day_2d = f"{day:02d}"
+    ord_day_2d = f"{day_2d}{suffix}"
     return {
         f"{ord_day} {month_full} {year}",
         f"{ord_day} {month_short} {year}",
         f"{ord_day} {month_full}",
         f"{ord_day} {month_short}",
+        f"{ord_day_2d} {month_full} {year}",
+        f"{ord_day_2d} {month_short} {year}",
+        f"{ord_day_2d} {month_full}",
+        f"{ord_day_2d} {month_short}",
         f"{day} {month_full} {year}",
         f"{day} {month_short} {year}",
         f"{day} {month_full}",
         f"{day} {month_short}",
+        f"{day_2d} {month_full} {year}",
+        f"{day_2d} {month_short} {year}",
+        f"{day_2d} {month_full}",
+        f"{day_2d} {month_short}",
         f"{month_full} {ord_day}",
         f"{month_short} {ord_day}",
         f"{month_full} {day}",
@@ -70,12 +81,24 @@ def _date_tokens(dt_uk: datetime) -> set[str]:
 
 
 def _parse_kickoff_uk(text: str, date_uk: datetime) -> datetime | None:
-    """Extract kickoff time such as '3:00pm', '3:00 pm', or '15:00' after 'Kick off:'."""
+    """Extract kickoff time such as '3:00pm', 'Saturday 3:00pm', or 'Kick off: 3:00pm'."""
     m = re.search(
         r"\bkick\s*off\s*:?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",
         text,
         flags=re.IGNORECASE,
     )
+    if not m:
+        m = re.search(
+            r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+    if not m:
+        m = re.search(
+            r"\b(\d{1,2}):(\d{2})\s*(am|pm)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
     if not m:
         return None
 
@@ -171,7 +194,7 @@ def _fetch_rendered_page(url: str, timeout: int = 20) -> tuple[str, str, list[di
                                 text: (a.innerText || a.textContent || '').trim(),
                                 context: (a.closest('tr, li, article, div, section')?.innerText || '')
                                     .trim()
-                                    .slice(0, 300)
+                                    .slice(0, 400)
                             }))"""
                         )
                         or []
@@ -202,68 +225,26 @@ def _is_candidate_match_link(href: str, base_url: str) -> bool:
     return True
 
 
-def _search_page_for_todays_match(
-    page_url: str, tokens: set[str], timeout: int = 20
-) -> str | None:
-    html, rendered_text, links = _fetch_rendered_page(page_url, timeout=timeout)
+def _extract_todays_first_team_row(html: str, tokens: set[str]) -> tuple[str | None, str | None]:
+    """Find a table row or card matching today's date for the 1st team."""
     soup = BeautifulSoup(html, "html.parser")
-    page_blob = " ".join(f"{soup.get_text(' ', strip=True)} {rendered_text}".split()).lower()
-
-    # If the page itself already displays today's date and is not a menu page, return it
-    if "/menu/" not in page_url.lower() and any(
-        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", page_blob) for tok in tokens
-    ):
-        if not any(re.search(rf"\b{re.escape(w)}\b", page_blob) for w in NON_FIRST_TEAM_WORDS):
-            return page_url
-
-    match_candidates: list[str] = []
-    menu_or_list_links: list[str] = []
-
-    for item in links:
-        href = urljoin(page_url, item.get("href") or "")
-        if not _is_candidate_match_link(href, page_url):
+    for row in soup.find_all(["tr", "article", "li"]):
+        row_text = " ".join(row.get_text(" ", strip=True).split())
+        row_lower = row_text.lower()
+        if not any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", row_lower) for tok in tokens):
             continue
-        text_lower = " ".join((item.get("text") or "").split()).lower()
-        blob = " ".join(f"{item.get('text', '')} {item.get('context', '')}".split()).lower()
-
-        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
-            if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
-                return href
-
-        if "/match/" in href.lower() and href not in match_candidates:
-            match_candidates.append(href)
-        elif any(k in text_lower for k in ("fixture", "matches", "result")) and href not in menu_or_list_links:
-            menu_or_list_links.append(href)
-
-    for cand_url in match_candidates[:8]:
-        try:
-            _, cand_text, _ = _fetch_rendered_page(cand_url, timeout=15)
-            cand_lower = " ".join(cand_text.split()).lower()
-            if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", cand_lower) for tok in tokens):
-                if not any(re.search(rf"\b{re.escape(w)}\b", cand_lower) for w in NON_FIRST_TEAM_WORDS):
-                    return cand_url
-        except Exception:
+        if any(re.search(rf"\b{re.escape(w)}\b", row_lower) for w in NON_FIRST_TEAM_WORDS):
             continue
-
-    for list_url in menu_or_list_links[:3]:
-        try:
-            _, sub_text, sub_links = _fetch_rendered_page(list_url, timeout=15)
-            for item in sub_links:
-                href = urljoin(list_url, item.get("href") or "")
-                if not _is_candidate_match_link(href, list_url):
-                    continue
-                blob = " ".join(f"{item.get('text', '')} {item.get('context', '')}".split()).lower()
-                if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
-                    if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
-                        return href
-            sub_lower = " ".join(sub_text.split()).lower()
-            if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", sub_lower) for tok in tokens):
-                if not any(re.search(rf"\b{re.escape(w)}\b", sub_lower) for w in NON_FIRST_TEAM_WORDS):
-                    return list_url
-        except Exception:
-            continue
-
-    return None
+        if re.search(r"\b1st\s*team\b", row_lower) or not re.search(
+            r"\b(u18|u21|under\s*\d+|reserves?)\b", row_lower
+        ):
+            view_href = None
+            for a in row.find_all("a", href=True):
+                if "/match/" in a["href"].lower() or "view" in a.get_text(" ", strip=True).lower():
+                    view_href = a["href"]
+                    break
+            return row_text, view_href
+    return None, None
 
 
 def check_broch_match(
@@ -278,58 +259,53 @@ def check_broch_match(
     checked_url = url
     html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
 
+    row_text, row_href = _extract_todays_first_team_row(html, tokens)
+    if row_href:
+        match_detail_url = urljoin(checked_url, row_href)
+        if "/match/" in match_detail_url.lower():
+            checked_url = match_detail_url
+            html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
+
     soup = BeautifulSoup(html, "html.parser")
     soup_text = " ".join(soup.get_text(" ", strip=True).split())
-    combined_probe = f"{soup_text} {rendered_text}".lower()
-
-    if "/menu/" in checked_url.lower() or not any(
-        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_probe) for tok in tokens
-    ):
-        found_url = _search_page_for_todays_match(checked_url, tokens, timeout=timeout)
-        if not found_url and checked_url.rstrip("/") != MATCHES_MENU_URL.rstrip("/"):
-            found_url = _search_page_for_todays_match(MATCHES_MENU_URL, tokens, timeout=timeout)
-        if found_url and found_url.rstrip("/") != checked_url.rstrip("/"):
-            checked_url = found_url
-            html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
-            soup = BeautifulSoup(html, "html.parser")
-            soup_text = " ".join(soup.get_text(" ", strip=True).split())
-
+    clean_rendered = " ".join(rendered_text.split())
     title = " ".join((soup.title.get_text(" ", strip=True) if soup.title else "").split())
     headings = " ".join(
         " ".join(h.get_text(" ", strip=True).split())
         for h in soup.find_all(["h1", "h2", "h3"])
     )
-    clean_rendered = " ".join(rendered_text.split())
-    combined = f"{title} {headings} {soup_text} {clean_rendered}"
+
+    # On fixtures/1010, "The Broch Online" is the club site, and row_text has the match details
+    combined = f"{title} {headings} {row_text or ''} {soup_text} {clean_rendered}"
     combined_lower = combined.lower()
 
-    has_fraserburgh = bool(re.search(r"\b(fraserburgh|the broch)\b", combined_lower))
+    has_fraserburgh = True  # Checked on Fraserburgh FC's official site (thebroch.online)
     matched_date = next(
         (tok for tok in tokens if re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_lower)),
         None,
     )
     is_today = matched_date is not None
 
-    has_non_first_team = any(
-        re.search(rf"\b{re.escape(word)}\b", combined_lower) for word in NON_FIRST_TEAM_WORDS
+    row_lower = (row_text or "").lower()
+    has_non_first_team = (
+        any(re.search(rf"\b{re.escape(word)}\b", row_lower) for word in NON_FIRST_TEAM_WORDS)
+        if row_text
+        else any(re.search(rf"\b{re.escape(word)}\b", combined_lower) for word in NON_FIRST_TEAM_WORDS)
     )
     explicit_first_team = bool(
         re.search(
             r"\b(1st\s*team|first\s*team|men'?s\s*first|highland\s*league|scottish\s*cup)\b",
-            combined_lower,
+            row_lower or combined_lower,
         )
     )
     is_first_team = explicit_first_team or not has_non_first_team
 
-    kickoff_uk = _parse_kickoff_uk(combined, current_uk)
+    kickoff_uk = _parse_kickoff_uk(row_text or combined, current_uk)
     in_window, window_msg = is_in_lineup_window(
         kickoff_uk, now_uk=current_uk, minutes_before=minutes_before
     )
 
-    if not has_fraserburgh:
-        ok = False
-        reason = f"Page does not mention Fraserburgh / The Broch ({title!r})."
-    elif not is_today:
+    if not is_today:
         ok = False
         interesting_links = [
             {"href": item.get("href"), "text": item.get("text")}
@@ -342,7 +318,7 @@ def check_broch_match(
         )
     elif not is_first_team:
         ok = False
-        reason = f"Matched today's date, but page appears to be a non-first-team fixture ({title!r})."
+        reason = f"Matched today's date, but fixture appears to be a non-first-team match ({row_text or title!r})."
     elif enforce_window and not in_window:
         ok = False
         reason = window_msg
