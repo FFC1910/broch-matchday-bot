@@ -2,6 +2,22 @@ import re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
+TRAILING_POSITIONS = {
+    "goalkeeper",
+    "gk",
+    "defender",
+    "def",
+    "midfielder",
+    "mid",
+    "striker",
+    "forward",
+    "fwd",
+    "substitute",
+    "substitutes",
+    "sub",
+    "subs",
+}
+
 
 def draw_outlined_text(draw, xy, text, font, fill=(255, 255, 255), stroke_width=4, anchor="la"):
     draw.text(
@@ -51,12 +67,16 @@ def format_player(player: dict) -> str:
             raw_num = num_match.group(1)
         cleaned = num_match.group(2).strip()
 
-    cleaned = re.sub(r"[^A-Za-zÀ-ÿ.\s'-]", "", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"[^A-Za-zÀ-ÿ.\s'-]", " ", cleaned)
+    words = [w for w in re.sub(r"\s+", " ", cleaned).strip().split()]
 
+    while len(words) > 1 and words[-1].lower().strip(".") in TRAILING_POSITIONS:
+        words.pop()
+
+    name_str = " ".join(words).strip()
     formatted_name = " ".join(
         "Mc" + part[2:].upper() if part.lower().startswith("mc") and len(part) > 2 else part.upper()
-        for part in cleaned.split()
+        for part in name_str.split()
     )
 
     if raw_num and formatted_name:
