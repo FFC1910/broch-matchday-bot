@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
 import re
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
-import requests
 from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
+import requests
 
 UK_TZ = ZoneInfo("Europe/London")
 DEFAULT_MATCH_URL = "https://www.thebroch.online/match/1009"
@@ -115,6 +117,52 @@ def is_in_lineup_window(
     return True, f"Within lineup window ({start.strftime('%H:%M')}–{end.strftime('%H:%M')} UK)."
 
 
+def _fetch_html(url: str, timeout: int = 20) -> str:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+    html = ""
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        html = resp.text
+    except requests.RequestException:
+        html = ""
+
+    # If static HTML lacks "kick off" details, render via headless Chromium
+    if "kick off" not in html.lower():
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(user_agent=headers["User-Agent"])
+                page.goto(url, wait_until="networkidle", timeout=timeout * 1000)
+                page.wait_for_timeout(1500)
+                html = page.content()
+                browser.close()
+        except Exception:
+            pass
+
+    return html
+
+
+def _find_todays_match_subpage(base_url: str, html: str, tokens: set[str]) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.find_all("a", href=True):
+        href = urljoin(base_url, a["href"])
+        if "/match/" not in href or href.rstrip("/") == base_url.rstrip("/"):
+            continue
+        parent_text = " ".join(
+            (a.parent.get_text(" ", strip=True) if a.parent else a.get_text(" ", strip=True)).split()
+        ).lower()
+        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", parent_text) for tok in tokens):
+            if not any(re.search(rf"\b{re.escape(w)}\b", parent_text) for w in NON_FIRST_TEAM_WORDS):
+                return href
+    return None
+
+
 def check_broch_match(
     url: str = DEFAULT_MATCH_URL,
     now_uk: datetime | None = None,
@@ -123,17 +171,19 @@ def check_broch_match(
     timeout: int = 20,
 ) -> dict:
     current_uk = now_uk.astimezone(UK_TZ) if now_uk else datetime.now(UK_TZ)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
-    }
+    tokens = _date_tokens(current_uk)
+    checked_url = url
+    html = _fetch_html(checked_url, timeout=timeout)
 
-    resp = requests.get(url, headers=headers, timeout=timeout)
-    resp.raise_for_status()
+    soup = BeautifulSoup(html, "html.parser")
+    body_check_lower = " ".join(soup.get_text(" ", strip=True).split()).lower()
+    if not any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", body_check_lower) for tok in tokens):
+        sub_url = _find_todays_match_subpage(checked_url, html, tokens)
+        if sub_url:
+            checked_url = sub_url
+            html = _fetch_html(checked_url, timeout=timeout)
+            soup = BeautifulSoup(html, "html.parser")
 
-    soup = BeautifulSoup(resp.text, "html.parser")
     title = " ".join((soup.title.get_text(" ", strip=True) if soup.title else "").split())
     headings = " ".join(
         " ".join(h.get_text(" ", strip=True).split())
@@ -144,8 +194,6 @@ def check_broch_match(
     combined_lower = combined.lower()
 
     has_fraserburgh = bool(re.search(r"\b(fraserburgh|the broch)\b", combined_lower))
-
-    tokens = _date_tokens(current_uk)
     matched_date = next(
         (tok for tok in tokens if re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_lower)),
         None,
@@ -174,7 +222,7 @@ def check_broch_match(
     elif not is_today:
         ok = False
         reason = (
-            f"No match date token for {current_uk.strftime('%Y-%m-%d')} found on {url} "
+            f"No match date token for {current_uk.strftime('%Y-%m-%d')} found on {checked_url} "
             f"({title!r})."
         )
     elif not is_first_team:
@@ -197,7 +245,7 @@ def check_broch_match(
         "has_fraserburgh": has_fraserburgh,
         "kickoff_uk": kickoff_uk.isoformat() if kickoff_uk else None,
         "in_window": in_window,
-        "url": url,
+        "url": checked_url,
         "title": title,
         "matched_date": matched_date,
         "reason": reason,
