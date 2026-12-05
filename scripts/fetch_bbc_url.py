@@ -2,11 +2,19 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
-CANDIDATE_PAGES = [
+LIVE_PAGES = [
     "https://www.bbc.co.uk/sport/football/scottish-highland-league/scores-fixtures",
     "https://www.bbc.co.uk/sport/football/scottish-cup/scores-fixtures",
     "https://www.bbc.co.uk/sport/football/live",
 ]
+
+EXCLUDED_PATH_PARTS = (
+    "/scores-fixtures",
+    "/tables",
+    "/results",
+    "/fixtures",
+    "/top-scorers",
+)
 
 
 def find_fraserburgh_bbc_url(timeout: int = 20) -> str | None:
@@ -16,7 +24,7 @@ def find_fraserburgh_bbc_url(timeout: int = 20) -> str | None:
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
     }
-    for page_url in CANDIDATE_PAGES:
+    for page_url in LIVE_PAGES:
         try:
             resp = requests.get(page_url, headers=headers, timeout=timeout)
             if resp.status_code != 200:
@@ -27,8 +35,16 @@ def find_fraserburgh_bbc_url(timeout: int = 20) -> str | None:
         soup = BeautifulSoup(resp.text, "html.parser")
         for a in soup.find_all("a", href=True):
             href = a["href"]
+            full_url = urljoin(page_url, href)
+            low_url = full_url.lower()
+
+            if "/sport/football/" not in low_url:
+                continue
+            if any(bad in low_url for bad in EXCLUDED_PATH_PARTS):
+                continue
+
             text = " ".join(a.get_text(" ", strip=True).split()).lower()
-            blob = f"{href.lower()} {text}"
-            if "fraserburgh" in blob and "/sport/football/" in href.lower():
-                return urljoin(page_url, href)
+            if "fraserburgh" in f"{low_url} {text}" and ("/live/" in low_url or " v " in text or " vs " in text):
+                return full_url
+
     return None
