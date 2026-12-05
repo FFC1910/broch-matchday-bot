@@ -5,6 +5,22 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
+POSITION_WORDS = {
+    "goalkeeper",
+    "gk",
+    "defender",
+    "def",
+    "midfielder",
+    "mid",
+    "striker",
+    "forward",
+    "fwd",
+    "substitute",
+    "substitutes",
+    "sub",
+    "subs",
+}
+
 
 def strip_accents(text: str) -> str:
     return "".join(
@@ -20,9 +36,28 @@ def normalize_lookup_key(name: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _clean_bbc_player_name(raw_line: str) -> str:
+    # Remove minute markers like 59', 71', (c), and any trailing/standalone position labels
+    text = re.sub(r"\b\d{1,3}['’]\b", "", raw_line)
+    text = re.sub(r"\(c\)", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"[^A-Za-zÀ-ÿ.\s'-]", " ", text)
+    tokens = [tok for tok in re.sub(r"\s+", " ", text).strip().split()]
+
+    while len(tokens) > 1 and tokens[-1].lower().strip(".") in POSITION_WORDS:
+        tokens.pop()
+
+    if len(tokens) == 1 and tokens[0].lower().strip(".") in POSITION_WORDS:
+        return ""
+
+    return " ".join(tokens).strip()
+
+
 def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
-    base_name = re.sub(r"\(c\)", "", bbc_name, flags=re.IGNORECASE).strip()
-    key = normalize_lookup_key(base_name)
+    cleaned = _clean_bbc_player_name(bbc_name)
+    key = normalize_lookup_key(cleaned)
+
+    if not key:
+        return ""
 
     if key in squad_lookup:
         return strip_accents(squad_lookup[key])
@@ -42,7 +77,19 @@ def resolve_full_name(bbc_name: str, squad_lookup: dict[str, str]) -> str:
         if len(surname_matches) == 1:
             return strip_accents(surname_matches[0])
 
-    return strip_accents(base_name)
+        # If first initial is present (e.g. "r vitols"), match initial + surname
+        if len(parts) >= 2 and len(parts[0]) == 1:
+            initial = parts[0]
+            initial_matches = [
+                full_name for _, full_name in squad_lookup.items()
+                if len(full_name.split()) >= 2
+                and strip_accents(full_name.split()[0]).lower().startswith(initial)
+                and strip_accents(full_name.split()[-1]).lower() == surname
+            ]
+            if len(initial_matches) == 1:
+                return strip_accents(initial_matches[0])
+
+    return strip_accents(cleaned)
 
 
 def order_lineup(starters: list[dict], subs: list[dict], gk_names: set[str] | None = None) -> dict:
@@ -91,14 +138,6 @@ def fetch_rendered_html(url: str) -> str:
         return html
 
 
-def _clean_bbc_player_name(raw_line: str) -> str:
-    # Remove card/sub minute markers like "59'", "71'", etc. and "(c)"
-    text = re.sub(r"\b\d{1,3}['’]\b", "", raw_line)
-    text = re.sub(r"\(c\)", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s+", " ", text).strip(" -–—·•")
-    return text
-
-
 def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[list[dict], list[dict]]:
     starters = []
     subs = []
@@ -126,7 +165,6 @@ def parse_team_block(lines: list[str], squad_lookup: dict[str, str]) -> tuple[li
                 cleaned_name
                 and not next_line.isdigit()
                 and not re.match(r"^\d{1,3}['’]$", next_line)
-                and ("." in cleaned_name or " " in cleaned_name or len(cleaned_name) >= 2)
                 and num not in seen_numbers
             ):
                 seen_numbers.add(num)
