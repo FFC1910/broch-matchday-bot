@@ -3,17 +3,17 @@ name: Post Broch Lineup
 on:
   workflow_dispatch:
     inputs:
-      bbc_url:
-        description: "BBC Sport live/match URL containing Fraserburgh"
+      lineup_text:
+        description: "11 starters, then SUBS followed by substitutes (separate entries with newlines, ;, or |)"
         required: true
         type: string
       caption:
         description: "Facebook post caption"
         required: false
-        default: "BROCH LINE UP 🖤🤍 #FraserburghFC #BackTheBroch"
+        default: "Your Broch line up for today's match"
         type: string
       dry_run:
-        description: "Preview only (do not post to Facebook)"
+        description: "Generate graphic without posting to Facebook"
         required: false
         default: true
         type: boolean
@@ -33,24 +33,23 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Install Playwright Chromium
-        run: playwright install chromium --with-deps
-
       - name: Run lineup script
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
-        run: >
-          python scripts/publish_facebook.py
-          --bbc-url "${{ inputs.bbc_url }}"
-          --caption "${{ inputs.caption }}"
-          --output broch_lineup.jpg
+          LINEUP_TEXT: ${{ inputs.lineup_text }}
+          CAPTION: ${{ inputs.caption }}
+        run: |
+          python scripts/publish_facebook.py \
+            --lineup-text "$LINEUP_TEXT" \
+            --caption "$CAPTION" \
+            --output broch_lineup.jpg
 
       - name: Upload lineup preview artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: broch-lineup-graphic
+          name: broch-lineup-preview
           path: broch_lineup.jpg
           if-no-files-found: ignore
