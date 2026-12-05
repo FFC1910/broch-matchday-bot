@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
@@ -20,6 +20,17 @@ NON_FIRST_TEAM_WORDS = (
     "academy",
     "women",
 )
+
+IGNORED_LINK_DOMAINS = (
+    "facebook.com",
+    "twitter.com",
+    "x.com",
+    "instagram.com",
+    "youtube.com",
+    "tiktok.com",
+)
+
+IGNORED_PATH_SUFFIXES = ("/login", "/logout", "/register", "/")
 
 
 def _ordinal_day_tokens(day: int, month_full: str, month_short: str, year: int) -> set[str]:
@@ -159,7 +170,7 @@ def _fetch_rendered_page(url: str, timeout: int = 20) -> tuple[str, str, list[di
                                 text: (a.innerText || a.textContent || '').trim(),
                                 context: (a.closest('tr, li, article, div, section')?.innerText || '')
                                     .trim()
-                                    .slice(0, 200)
+                                    .slice(0, 300)
                             }))"""
                         )
                         or []
@@ -175,24 +186,41 @@ def _fetch_rendered_page(url: str, timeout: int = 20) -> tuple[str, str, list[di
     return html, "\n".join(rendered_chunks), links
 
 
+def _is_candidate_match_link(href: str, base_url: str) -> bool:
+    if not href or href.rstrip("/") == base_url.rstrip("/"):
+        return False
+    parsed = urlparse(href)
+    host = parsed.netloc.lower()
+    if any(dom in host for dom in IGNORED_LINK_DOMAINS):
+        return False
+    if "thebroch.online" not in host:
+        return False
+    path = parsed.path or "/"
+    if path in IGNORED_PATH_SUFFIXES:
+        return False
+    return True
+
+
 def _find_todays_match_subpage(
     base_url: str, html: str, links: list[dict], tokens: set[str]
 ) -> str | None:
+    candidates: list[str] = []
+
     for item in links:
         href = urljoin(base_url, item.get("href") or "")
-        if not href or href.rstrip("/") == base_url.rstrip("/"):
+        if not _is_candidate_match_link(href, base_url):
             continue
-        blob = f"{item.get('text', '')} {item.get('context', '')}".lower()
-        blob = " ".join(blob.split())
+        blob = " ".join(f"{item.get('text', '')} {item.get('context', '')}".split()).lower()
         if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
             if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
-                if "/match/" in href or "fraserburgh" in blob:
-                    return href
+                return href
+        if "/match/" in href.lower() and href not in candidates:
+            candidates.append(href)
 
     soup = BeautifulSoup(html, "html.parser")
     for a in soup.find_all("a", href=True):
         href = urljoin(base_url, a["href"])
-        if "/match/" not in href or href.rstrip("/") == base_url.rstrip("/"):
+        if not _is_candidate_match_link(href, base_url):
             continue
         parent_text = " ".join(
             (a.parent.get_text(" ", strip=True) if a.parent else a.get_text(" ", strip=True)).split()
@@ -200,6 +228,19 @@ def _find_todays_match_subpage(
         if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", parent_text) for tok in tokens):
             if not any(re.search(rf"\b{re.escape(w)}\b", parent_text) for w in NON_FIRST_TEAM_WORDS):
                 return href
+        if "/match/" in href.lower() and href not in candidates:
+            candidates.append(href)
+
+    # Probe up to 5 /match/ links if the date wasn't in the link's surrounding snippet
+    for cand_url in candidates[:5]:
+        try:
+            _, cand_text, _ = _fetch_rendered_page(cand_url, timeout=15)
+            cand_lower = " ".join(cand_text.split()).lower()
+            if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", cand_lower) for tok in tokens):
+                if not any(re.search(rf"\b{re.escape(w)}\b", cand_lower) for w in NON_FIRST_TEAM_WORDS):
+                    return cand_url
+        except Exception:
+            continue
 
     return None
 
@@ -265,14 +306,14 @@ def check_broch_match(
         reason = f"Page does not mention Fraserburgh / The Broch ({title!r})."
     elif not is_today:
         ok = False
-        sample_links = [
+        interesting_links = [
             {"href": item.get("href"), "text": item.get("text")}
-            for item in links[:8]
-            if item.get("href")
-        ]
+            for item in links
+            if _is_candidate_match_link(urljoin(checked_url, item.get("href") or ""), checked_url)
+        ][:8]
         reason = (
             f"No match date token for {current_uk.strftime('%Y-%m-%d')} found on {checked_url} "
-            f"({title!r}). Rendered snippet: {clean_rendered[:300]!r} | Sample links: {sample_links}"
+            f"({title!r}). Candidate links: {interesting_links}"
         )
     elif not is_first_team:
         ok = False
