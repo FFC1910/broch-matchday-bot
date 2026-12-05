@@ -1,4 +1,12 @@
 {
-  "posted": [],
-  "entries": []
+  "posted": [
+    "2d85840e8560902f69478d66907170ebd84fb2b71463e662c04b8a1de0ba5f02"
+  ],
+  "entries": [
+    {
+      "fingerprint": "2d85840e8560902f69478d66907170ebd84fb2b71463e662c04b8a1de0ba5f02",
+      "match_key": "2026-12-05T15:00:00+00:00|https://www.thebroch.online/fixtures/1010|https://www.bbc.co.uk/sport/football/live/cm62pe1plg82t",
+      "fb_post_id": "1804227108370778"
+    }
+  ]
 }
