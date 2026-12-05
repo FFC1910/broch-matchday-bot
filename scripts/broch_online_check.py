@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 from zoneinfo import ZoneInfo
 import requests
@@ -20,43 +20,108 @@ NON_FIRST_TEAM_WORDS = (
 )
 
 
+def _ordinal_day_tokens(day: int, month_full: str, month_short: str, year: int) -> set[str]:
+    suffix = (
+        "th"
+        if 11 <= (day % 100) <= 13
+        else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    )
+    ord_day = f"{day}{suffix}"
+    return {
+        f"{ord_day} {month_full} {year}",
+        f"{ord_day} {month_short} {year}",
+        f"{ord_day} {month_full}",
+        f"{ord_day} {month_short}",
+        f"{day} {month_full} {year}",
+        f"{day} {month_short} {year}",
+        f"{day} {month_full}",
+        f"{day} {month_short}",
+        f"{month_full} {ord_day}",
+        f"{month_short} {ord_day}",
+        f"{month_full} {day}",
+        f"{month_short} {day}",
+    }
+
+
 def _date_tokens(dt_uk: datetime) -> set[str]:
     month_full = dt_uk.strftime("%B").lower()
     month_short = dt_uk.strftime("%b").lower()
-    day_num = str(dt_uk.day)
-    day_pad = dt_uk.strftime("%d")
-    return {
+    tokens = {
         dt_uk.strftime("%Y-%m-%d").lower(),
         dt_uk.strftime("%d/%m/%Y").lower(),
         dt_uk.strftime("%d-%m-%Y").lower(),
-        f"{day_num} {month_full}",
-        f"{day_num} {month_short}",
-        f"{day_pad} {month_full}",
-        f"{day_pad} {month_short}",
-        f"{month_full} {day_num}",
-        f"{month_short} {day_num}",
     }
+    tokens |= _ordinal_day_tokens(dt_uk.day, month_full, month_short, dt_uk.year)
+    return tokens
+
+
+def _parse_kickoff_uk(text: str, date_uk: datetime) -> datetime | None:
+    """Extract kickoff time such as '3:00pm', '3:00 pm', or '15:00' after 'Kick off:'."""
+    m = re.search(
+        r"\bkick\s*off\s*:?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+
+    hour = int(m.group(1))
+    minute = int(m.group(2)) if m.group(2) else 0
+    ampm = (m.group(3) or "").lower()
+
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+
+    return datetime(
+        date_uk.year,
+        date_uk.month,
+        date_uk.day,
+        hour,
+        minute,
+        tzinfo=UK_TZ,
+    )
+
+
+def is_in_lineup_window(
+    kickoff_uk: datetime | None,
+    now_uk: datetime | None = None,
+    minutes_before: int = 75,
+    hours_after: int = 2,
+) -> tuple[bool, str]:
+    if kickoff_uk is None:
+        return True, "No explicit kickoff time parsed; allowing check."
+
+    current = now_uk.astimezone(UK_TZ) if now_uk else datetime.now(UK_TZ)
+    ko = kickoff_uk.astimezone(UK_TZ)
+    start = ko - timedelta(minutes=minutes_before)
+    end = ko + timedelta(hours=hours_after)
+
+    if current < start:
+        mins_left = int((start - current).total_seconds() // 60)
+        return False, (
+            f"Too early ({current.strftime('%H:%M')} UK). "
+            f"75-min pre-kickoff window opens at {start.strftime('%H:%M')} UK ({mins_left} mins left)."
+        )
+    if current > end:
+        return False, (
+            f"Past lineup window ({current.strftime('%H:%M')} UK; "
+            f"window closed at {end.strftime('%H:%M')} UK)."
+        )
+    return True, f"Within lineup window ({start.strftime('%H:%M')}–{end.strftime('%H:%M')} UK)."
 
 
 def check_broch_match(
     url: str = DEFAULT_MATCH_URL,
     now_uk: datetime | None = None,
+    enforce_window: bool = False,
+    minutes_before: int = 75,
     timeout: int = 20,
 ) -> dict:
-    """
-    Fetch `url` and verify whether it is a Fraserburgh First Team match for today (UK time).
-    Returns:
-      {
-        "ok": bool,
-        "is_today": bool,
-        "is_first_team": bool,
-        "has_fraserburgh": bool,
-        "url": str,
-        "title": str,
-        "matched_date": str | None,
-        "reason": str,
-      }
-    """
     current_uk = now_uk.astimezone(UK_TZ) if now_uk else datetime.now(UK_TZ)
     headers = {
         "User-Agent": (
@@ -75,8 +140,9 @@ def check_broch_match(
         for h in soup.find_all(["h1", "h2", "h3"])
     )
     body_text = " ".join(soup.get_text(" ", strip=True).split())
+    combined = f"{title} {headings} {body_text}"
+    combined_lower = combined.lower()
 
-    combined_lower = f"{title} {headings} {body_text}".lower()
     has_fraserburgh = bool(re.search(r"\b(fraserburgh|the broch)\b", combined_lower))
 
     tokens = _date_tokens(current_uk)
@@ -90,27 +156,47 @@ def check_broch_match(
         re.search(rf"\b{re.escape(word)}\b", combined_lower) for word in NON_FIRST_TEAM_WORDS
     )
     explicit_first_team = bool(
-        re.search(r"\b(first team|1st team|men'?s first|highland league|scottish cup)\b", combined_lower)
+        re.search(
+            r"\b(1st\s*team|first\s*team|men'?s\s*first|highland\s*league|scottish\s*cup)\b",
+            combined_lower,
+        )
     )
     is_first_team = explicit_first_team or not has_non_first_team
 
+    kickoff_uk = _parse_kickoff_uk(combined, current_uk)
+    in_window, window_msg = is_in_lineup_window(
+        kickoff_uk, now_uk=current_uk, minutes_before=minutes_before
+    )
+
     if not has_fraserburgh:
+        ok = False
         reason = f"Page does not mention Fraserburgh / The Broch ({title!r})."
     elif not is_today:
+        ok = False
         reason = (
             f"No match date token for {current_uk.strftime('%Y-%m-%d')} found on {url} "
             f"({title!r})."
         )
     elif not is_first_team:
+        ok = False
         reason = f"Matched today's date, but page appears to be a non-first-team fixture ({title!r})."
+    elif enforce_window and not in_window:
+        ok = False
+        reason = window_msg
     else:
-        reason = f"Confirmed First Team fixture for {current_uk.strftime('%Y-%m-%d')} (matched: {matched_date})."
+        ok = True
+        reason = (
+            f"Confirmed 1st team match for {current_uk.strftime('%Y-%m-%d')} "
+            f"(kickoff: {kickoff_uk.strftime('%H:%M') if kickoff_uk else 'unknown'} UK). {window_msg}"
+        )
 
     return {
-        "ok": has_fraserburgh and is_today and is_first_team,
+        "ok": ok,
         "is_today": is_today,
         "is_first_team": is_first_team,
         "has_fraserburgh": has_fraserburgh,
+        "kickoff_uk": kickoff_uk.isoformat() if kickoff_uk else None,
+        "in_window": in_window,
         "url": url,
         "title": title,
         "matched_date": matched_date,
@@ -119,5 +205,4 @@ def check_broch_match(
 
 
 if __name__ == "__main__":
-    result = check_broch_match()
-    print(result)
+    print(check_broch_match(enforce_window=True))
