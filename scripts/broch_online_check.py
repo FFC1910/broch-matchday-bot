@@ -8,6 +8,7 @@ import requests
 
 UK_TZ = ZoneInfo("Europe/London")
 DEFAULT_MATCH_URL = "https://www.thebroch.online/match/1009"
+MATCHES_MENU_URL = "https://www.thebroch.online/menu/matches-2"
 
 NON_FIRST_TEAM_WORDS = (
     "reserve",
@@ -201,44 +202,64 @@ def _is_candidate_match_link(href: str, base_url: str) -> bool:
     return True
 
 
-def _find_todays_match_subpage(
-    base_url: str, html: str, links: list[dict], tokens: set[str]
+def _search_page_for_todays_match(
+    page_url: str, tokens: set[str], timeout: int = 20
 ) -> str | None:
-    candidates: list[str] = []
+    html, rendered_text, links = _fetch_rendered_page(page_url, timeout=timeout)
+    soup = BeautifulSoup(html, "html.parser")
+    page_blob = " ".join(f"{soup.get_text(' ', strip=True)} {rendered_text}".split()).lower()
+
+    # If the page itself already displays today's date and is not a menu page, return it
+    if "/menu/" not in page_url.lower() and any(
+        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", page_blob) for tok in tokens
+    ):
+        if not any(re.search(rf"\b{re.escape(w)}\b", page_blob) for w in NON_FIRST_TEAM_WORDS):
+            return page_url
+
+    match_candidates: list[str] = []
+    menu_or_list_links: list[str] = []
 
     for item in links:
-        href = urljoin(base_url, item.get("href") or "")
-        if not _is_candidate_match_link(href, base_url):
+        href = urljoin(page_url, item.get("href") or "")
+        if not _is_candidate_match_link(href, page_url):
             continue
+        text_lower = " ".join((item.get("text") or "").split()).lower()
         blob = " ".join(f"{item.get('text', '')} {item.get('context', '')}".split()).lower()
+
         if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
             if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
                 return href
-        if "/match/" in href.lower() and href not in candidates:
-            candidates.append(href)
 
-    soup = BeautifulSoup(html, "html.parser")
-    for a in soup.find_all("a", href=True):
-        href = urljoin(base_url, a["href"])
-        if not _is_candidate_match_link(href, base_url):
-            continue
-        parent_text = " ".join(
-            (a.parent.get_text(" ", strip=True) if a.parent else a.get_text(" ", strip=True)).split()
-        ).lower()
-        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", parent_text) for tok in tokens):
-            if not any(re.search(rf"\b{re.escape(w)}\b", parent_text) for w in NON_FIRST_TEAM_WORDS):
-                return href
-        if "/match/" in href.lower() and href not in candidates:
-            candidates.append(href)
+        if "/match/" in href.lower() and href not in match_candidates:
+            match_candidates.append(href)
+        elif any(k in text_lower for k in ("fixture", "matches", "result")) and href not in menu_or_list_links:
+            menu_or_list_links.append(href)
 
-    # Probe up to 5 /match/ links if the date wasn't in the link's surrounding snippet
-    for cand_url in candidates[:5]:
+    for cand_url in match_candidates[:8]:
         try:
             _, cand_text, _ = _fetch_rendered_page(cand_url, timeout=15)
             cand_lower = " ".join(cand_text.split()).lower()
             if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", cand_lower) for tok in tokens):
                 if not any(re.search(rf"\b{re.escape(w)}\b", cand_lower) for w in NON_FIRST_TEAM_WORDS):
                     return cand_url
+        except Exception:
+            continue
+
+    for list_url in menu_or_list_links[:3]:
+        try:
+            _, sub_text, sub_links = _fetch_rendered_page(list_url, timeout=15)
+            for item in sub_links:
+                href = urljoin(list_url, item.get("href") or "")
+                if not _is_candidate_match_link(href, list_url):
+                    continue
+                blob = " ".join(f"{item.get('text', '')} {item.get('context', '')}".split()).lower()
+                if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", blob) for tok in tokens):
+                    if not any(re.search(rf"\b{re.escape(w)}\b", blob) for w in NON_FIRST_TEAM_WORDS):
+                        return href
+            sub_lower = " ".join(sub_text.split()).lower()
+            if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", sub_lower) for tok in tokens):
+                if not any(re.search(rf"\b{re.escape(w)}\b", sub_lower) for w in NON_FIRST_TEAM_WORDS):
+                    return list_url
         except Exception:
             continue
 
@@ -261,10 +282,14 @@ def check_broch_match(
     soup_text = " ".join(soup.get_text(" ", strip=True).split())
     combined_probe = f"{soup_text} {rendered_text}".lower()
 
-    if not any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_probe) for tok in tokens):
-        sub_url = _find_todays_match_subpage(checked_url, html, links, tokens)
-        if sub_url:
-            checked_url = sub_url
+    if "/menu/" in checked_url.lower() or not any(
+        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", combined_probe) for tok in tokens
+    ):
+        found_url = _search_page_for_todays_match(checked_url, tokens, timeout=timeout)
+        if not found_url and checked_url.rstrip("/") != MATCHES_MENU_URL.rstrip("/"):
+            found_url = _search_page_for_todays_match(MATCHES_MENU_URL, tokens, timeout=timeout)
+        if found_url and found_url.rstrip("/") != checked_url.rstrip("/"):
+            checked_url = found_url
             html, rendered_text, links = _fetch_rendered_page(checked_url, timeout=timeout)
             soup = BeautifulSoup(html, "html.parser")
             soup_text = " ".join(soup.get_text(" ", strip=True).split())
