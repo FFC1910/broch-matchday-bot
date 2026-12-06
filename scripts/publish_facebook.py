@@ -11,7 +11,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from broch_online_check import DEFAULT_MATCH_URL, check_broch_match
-from fetch_bbc_lineup import fetch_fraserburgh_bbc_lineup
+from fetch_bbc_lineup import NUMBER_FALLBACK, fetch_fraserburgh_bbc_lineup
 from generate_lineup import generate_lineup_graphic
 
 try:
@@ -66,7 +66,11 @@ def _load_squad_lookup(squad_file: str = "assets/squad.json") -> dict[str, str]:
     return {_normalize_key(k): _strip_accents(v) for k, v in raw.items()}
 
 
-def _resolve_name(raw_name: str, squad_lookup: dict[str, str]) -> str:
+def _resolve_name(
+    raw_name: str,
+    squad_lookup: dict[str, str],
+    shirt_number: int | None = None,
+) -> str:
     cleaned = _strip_role_labels(raw_name)
     key = _normalize_key(cleaned)
 
@@ -88,7 +92,11 @@ def _resolve_name(raw_name: str, squad_lookup: dict[str, str]) -> str:
         if len(matches) == 1:
             return matches[0]
 
-    return _strip_accents(cleaned)
+    resolved = _strip_accents(cleaned)
+    if shirt_number in NUMBER_FALLBACK and len(resolved.split()) == 1:
+        return NUMBER_FALLBACK[shirt_number]
+
+    return resolved
 
 
 def parse_lineup_text(text: str, squad_lookup: dict[str, str]) -> dict:
@@ -111,7 +119,7 @@ def parse_lineup_text(text: str, squad_lookup: dict[str, str]) -> dict:
             continue
 
         num = int(m.group(1))
-        name = _resolve_name(m.group(2), squad_lookup)
+        name = _resolve_name(m.group(2), squad_lookup, shirt_number=num)
         entry = {"number": num, "name": name}
 
         if not in_subs and len(starters) < 11:
@@ -267,7 +275,13 @@ def main():
             for group in ("starters", "subs"):
                 for player in lineup.get(group, []):
                     if isinstance(player, dict) and "name" in player:
-                        player["name"] = _resolve_name(str(player["name"]), squad_lookup)
+                        shirt_num = player.get("number")
+                        parsed_num = shirt_num if isinstance(shirt_num, int) else None
+                        player["name"] = _resolve_name(
+                            str(player["name"]),
+                            squad_lookup,
+                            shirt_number=parsed_num,
+                        )
 
     print("Parsed lineup:", json.dumps(lineup, indent=2))
     starters = lineup.get("starters", []) if isinstance(lineup, dict) else []
