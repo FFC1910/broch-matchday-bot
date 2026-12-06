@@ -30,6 +30,19 @@ INVALID_PLAYER_NAMES = {
     "deveronvale", "brechin city",
 }
 
+POSITION_SUFFIX_RE = re.compile(
+    r"(?:\s+(?:defensive|attacking|central|left|right|wide|holding|box-to-box))*"
+    r"(?:\s+(?:midfielder|midfield|defender|defence|forward|striker|goalkeeper|keeper|winger|full-back|centre-back|captain))+"
+    r"|\s+(?:defensive|attacking)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_role_labels(raw_name: str) -> str:
+    cleaned = re.sub(r"\(c\)", "", raw_name, flags=re.IGNORECASE).strip()
+    cleaned = POSITION_SUFFIX_RE.sub("", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
 
 def _strip_accents(text: str) -> str:
     return "".join(
@@ -54,8 +67,7 @@ def _load_squad_lookup(squad_file: str = "assets/squad.json") -> dict[str, str]:
 
 
 def _resolve_name(raw_name: str, squad_lookup: dict[str, str]) -> str:
-    cleaned = re.sub(r"\(c\)", "", raw_name, flags=re.IGNORECASE).strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = _strip_role_labels(raw_name)
     key = _normalize_key(cleaned)
 
     if key in squad_lookup:
@@ -251,6 +263,11 @@ def main():
             )
 
         lineup = fetch_fraserburgh_bbc_lineup(bbc_url)
+        if isinstance(lineup, dict):
+            for group in ("starters", "subs"):
+                for player in lineup.get(group, []):
+                    if isinstance(player, dict) and "name" in player:
+                        player["name"] = _resolve_name(str(player["name"]), squad_lookup)
 
     print("Parsed lineup:", json.dumps(lineup, indent=2))
     starters = lineup.get("starters", []) if isinstance(lineup, dict) else []
