@@ -7,18 +7,30 @@ from playwright.sync_api import sync_playwright
 
 POSITION_WORDS = {
     "goalkeeper",
+    "keeper",
     "gk",
     "defender",
+    "defence",
     "def",
     "midfielder",
+    "midfield",
     "mid",
     "striker",
     "forward",
     "fwd",
+    "winger",
     "substitute",
     "substitutes",
     "sub",
     "subs",
+    "defensive",
+    "attacking",
+    "central",
+    "left",
+    "right",
+    "wide",
+    "holding",
+    "captain",
 }
 
 NUMBER_FALLBACK = {
